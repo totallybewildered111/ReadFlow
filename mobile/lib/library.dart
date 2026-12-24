@@ -3,8 +3,9 @@ part of 'main.dart';
 void sheet(BuildContext context, Session s, bool full) {
   final b = full ? s.source : s.current, i = full ? s.sourceIndex : s.page;
   final p = b.pages[i];
-  final selectedQuote = full && s.guide != null
-      ? s.guide!.rows[s.page]["quote"] as String
+  final guide = s.guide;
+  final selectedQuote = full && guide != null
+      ? guide.rows[s.page]["quote"] as String
       : "";
   final c = Theme.of(context).colorScheme;
   final focus = UniqueKey();
@@ -94,8 +95,8 @@ void sheet(BuildContext context, Session s, bool full) {
                       children: [
                         Text(b.author),
                         for (final section in [
-                          if (s.guide != null)
-                            ('AI · 前因', s.guide!.rows[i]['before'] as String)
+                          if (guide != null)
+                            ('AI · 前因', guide.rows[i]['before'] as String)
                           else
                             (
                               p.mark.isEmpty ? '上一段' : '前因',
@@ -109,15 +110,19 @@ void sheet(BuildContext context, Session s, bool full) {
                             ('AI · 核心解读', p.text)
                           else
                             ('原文', p.text),
+                          if (guide?.rows[i]['why'] case final String why) ...[
+                            ('为什么值得读', why),
+                            ('原文依据', guide!.rows[i]['quote'] as String),
+                          ],
                           if (s.book < books.length && p.note.isNotEmpty)
                             (
-                              s.guide == null
+                              guide == null
                                   ? '导读示例 · ${p.level}'
                                   : 'AI · ${p.level}',
                               p.note,
                             ),
-                          if (s.guide != null)
-                            ('AI · 后续', s.guide!.rows[i]['after'] as String)
+                          if (guide != null)
+                            ('AI · 后续', guide.rows[i]['after'] as String)
                           else
                             (
                               '后续',

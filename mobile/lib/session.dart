@@ -140,7 +140,35 @@ class Session extends ChangeNotifier {
 
   Future<void> saveGuide(int id, Guide g) async {
     await cache!.put('guide:$id', g.encode());
-    if (id >= books.length && guides[id] != null) forgetCards(id);
+    final old = guides[id];
+    if (id >= books.length && old != null) {
+      final newIds = g.rows
+          .where((r) => r['level'] == '精读')
+          .map((r) => r['id'])
+          .toList();
+      final remap = <int, int>{};
+      for (final (i, row) in old.rows.indexed) {
+        final n = newIds.indexOf(row['id']);
+        if (n >= 0) remap[i] = n;
+      }
+      final current = remap[position(id)] ?? 0;
+      final lists = <String, List<String>>{};
+      for (final field in ['saved', 'recent']) {
+        lists[field] = [
+          for (final key in list(field))
+            if (!key.startsWith('$id:'))
+              key
+            else if (remap[int.tryParse(key.split(':').last)] case final int n)
+              '$id:$n',
+        ];
+      }
+      forgetCards(id);
+      for (final entry in lists.entries) {
+        prefs.setStringList(entry.key, entry.value);
+      }
+      prefs.setInt('pos$id', current);
+    }
+
     applyGuide(id, g);
     if (book == id) {
       picks = null;

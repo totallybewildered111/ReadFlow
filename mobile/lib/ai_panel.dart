@@ -165,6 +165,7 @@ class _AiPanelState extends State<AiPanel> {
   bool get fast => s.quickModes[s.book] ?? (s.book >= books.length);
   String error = '';
   bool consent = false;
+  bool refresh = false;
   @override
   void dispose() {
     base.dispose();
@@ -243,6 +244,14 @@ class _AiPanelState extends State<AiPanel> {
     final b = s.source;
     final count = fast ? sample.requests : countRequests(b.pages.length);
     final c = Theme.of(context).colorScheme;
+    final phase = s.completed >= s.total - 1
+        ? '终审与制卡'
+        : s.completed >=
+              (fast
+                  ? sample.ranges.length
+                  : ((b.pages.length + groupSize - 1) ~/ groupSize))
+        ? '比较候选'
+        : '查找关键证据';
     final busy = running != null || configuring;
     final hasCache =
         s.cache?.keys.any((k) => k.toString().startsWith('part:${s.book}:')) ??
@@ -316,11 +325,24 @@ class _AiPanelState extends State<AiPanel> {
                   label: const Text('先看原文'),
                 ),
               if (running != null) ...[
-                Text('生成中 · ${s.completed}/${s.total}，可返回书架阅读其他书。'),
+                Text('$phase · ${s.completed}/${s.total}，可返回书架阅读其他书。'),
                 LinearProgressIndicator(value: s.completed / s.total),
                 TextButton(onPressed: running!.stop, child: const Text('暂停分析')),
               ],
-              if (g == null && s.book >= books.length)
+              if (g != null && s.book >= books.length)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: refresh,
+                  title: const Text('重新筛选重点'),
+                  subtitle: const Text('成功后替换旧卡，保留仍入选原文的收藏。失败时保留原结果。'),
+                  onChanged: busy
+                      ? null
+                      : (v) => setState(() {
+                          refresh = v;
+                          consent = false;
+                        }),
+                ),
+              if (s.book >= books.length && (g == null || refresh))
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   value: fast,
@@ -328,7 +350,7 @@ class _AiPanelState extends State<AiPanel> {
                   subtitle: Text(
                     fast
                         ? '抽取 ${sample.pages} / ${b.pages.length} 段，约 ${sample.characters} 字。未覆盖的内容可能遗漏。'
-                        : '全文分析会重复发送长书正文，费用和等待时间较高。',
+                        : '全文逐组提名、分层复审，最终比较证据。长书费用较高。',
                   ),
                   onChanged: busy
                       ? null
@@ -337,7 +359,7 @@ class _AiPanelState extends State<AiPanel> {
                           consent = false;
                         }),
                 ),
-              if (g == null || s.book < books.length) ...[
+              if (g == null || s.book < books.length || refresh) ...[
                 Text(
                   '最多 $count 次请求 · 预计输入约 ${fast ? sample.estimate(b).input : fullEstimate.input} tokens',
                   style: TextStyle(color: c.primary),
@@ -421,7 +443,7 @@ class _AiPanelState extends State<AiPanel> {
                 '仅支持 Chat Completions。正文与标题将分批发送给所填服务，可能收费。导读保存在本机，模型可能误判。',
                 style: TextStyle(height: 1.6, fontSize: 13),
               ),
-              if (g == null || s.book < books.length)
+              if (g == null || s.book < books.length || refresh)
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
@@ -437,11 +459,14 @@ class _AiPanelState extends State<AiPanel> {
 
               if (s.active != null && running == null)
                 const Text('另一本书正在生成，请等待完成或先暂停该书。')
-              else if (running == null && (g == null || s.book < books.length))
+              else if (running == null &&
+                  (g == null || s.book < books.length || refresh))
                 FilledButton(
                   onPressed: consent && !busy ? start : null,
                   child: Text(
-                    hasCache
+                    refresh
+                        ? '重新筛选重点卡'
+                        : hasCache
                         ? '继续分析 · 复用相同批次'
                         : fast
                         ? '开始快速选读'
@@ -532,7 +557,7 @@ class _CostState extends State<CostPanel> {
           ),
         const SizedBox(height: 10),
         const Text(
-          '按全书首次分析粗估。中文每字约 1 token，英文约每 4 字符 1 token，每组最多 3 张卡，计入提示词与摘要。未扣除缓存，不含重试和额外推理费用。',
+          '按全书首次分析粗估。中文每字约 1 token，英文约每 4 字符 1 token，每组最多提名 3 个候选，终审最多 8 张卡，计入提示词与摘要。未扣除缓存，不含重试和额外推理费用。',
           style: TextStyle(fontSize: 12, height: 1.6),
         ),
       ],

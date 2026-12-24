@@ -248,6 +248,7 @@ class _FeedState extends State<Feed> {
               final i = picks?[idx] ?? idx;
               final p = book.pages[i];
               final imported = s.book >= books.length;
+              final why = s.guide?.rows[i]['why'] as String?;
               return LayoutBuilder(
                 builder: (context, box) {
                   final compact = box.maxHeight < 595 || box.maxWidth < 355;
@@ -335,7 +336,9 @@ class _FeedState extends State<Feed> {
                                     Expanded(
                                       child: Text(
                                         imported
-                                            ? 'AI · 前因'
+                                            ? (why == null
+                                                  ? 'AI · 前因'
+                                                  : '为什么值得读')
                                             : s.guide == null
                                             ? '导读示例'
                                             : 'AI 导读',
@@ -355,7 +358,7 @@ class _FeedState extends State<Feed> {
                                 if (box.maxHeight > 390) ...[
                                   const SizedBox(height: 6),
                                   Text(
-                                    p.note,
+                                    why ?? p.note,
                                     maxLines: compact ? 2 : 3,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(height: 1.55),

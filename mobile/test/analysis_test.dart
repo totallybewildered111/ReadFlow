@@ -24,6 +24,43 @@ Json response(List pages) => {
       },
   ],
 };
+Json editorReply(dynamic input) {
+  if (input['pages'] != null) {
+    final p = input['pages'][0];
+    return {
+      'summary': '城门被封，居民决定迁移。',
+      'candidates': [
+        {
+          'id': p['id'],
+          'quote': (p['text'] as String).split('。').first,
+          'change': '居民被迫离开家园',
+          'impact': '东部不再有任何人居住',
+        },
+      ],
+    };
+  }
+  if (input['reports'] != null) {
+    return {
+      'summary': '局部主线',
+      'ids': [input['reports'][0]['candidates'][0]['id']],
+    };
+  }
+  final c = input['candidates'].last;
+  return {
+    'summary': '选段提要',
+    'items': [
+      {
+        'id': c['id'],
+        'title': '封城的后果',
+        'before': '居民原先可以自由进出。',
+        'note': '封城使居民失去了生活来源。',
+        'after': '居民被迫迁往西部。',
+        'why': '忽略居民失去谋生途径这一点，就会把被迫迁移理解成自愿离开。',
+      },
+    ],
+  };
+}
+
 void main() {
   final url = endpoint('https://example.org/v1/');
   test(
@@ -47,6 +84,129 @@ void main() {
       ]);
     },
   );
+  test('screen front matter, keep sparse turns over adjacent filler', () {
+    final b = Book(
+      '渡口',
+      '',
+      '',
+      List.generate(
+        24,
+        (i) => Passage(
+          i == 0 ? '版权信息' : '章节',
+          '',
+          (i == 1
+                  ? '渡口因此停航，他不得不决定返程。'
+                  : i == 0
+                  ? '目录 ISBN 出版发行。'
+                  : '满山的枫叶在月光中摇动。') *
+              160,
+          '',
+          '',
+        ),
+      ),
+    );
+    final ranges = Sample.forBook(b).ranges;
+    expect(ranges.first.$1, 1);
+    expect(ranges.length, 6);
+  });
+  test('reject decorative cliches, fabricated IDs and duplicate ideas', () {
+    const pages = [
+      Passage('', '', '风把晚霞吹成金色。', '', ''),
+      Passage('', '', '洪水冲毁了唯一的桥。', '', ''),
+      Passage('', '', '渡口已无法通行。', '', ''),
+    ];
+    final pool = <Json>[
+      for (final (i, p) in pages.indexed) {'id': i + 1, 'quote': p.text},
+    ];
+    Json row(int n, String why) => {
+      'id': n,
+      'title': '断桥',
+      'before': '守军原有一条撤退路线。',
+      'note': '退路消失，守军只能投降。',
+      'after': '敌军得以接管渡口。',
+      'why': why,
+    };
+    const why = '若忽略断桥，就会误以为守军有撤退机会却主动投降。';
+    final result = finalists(
+      {
+        'summary': '退路被毁',
+        'items': [
+          row(1, '这段描写深化主题，推动情节，让读者感受到故事的精彩。'),
+          row(2, why),
+          row(3, why),
+          row(90, why),
+        ],
+      },
+      pool,
+      pages,
+    );
+    expect(result.single['id'], 2);
+    expect(result.single['quote'], pages[1].text);
+    expect(
+      () => finalists({'summary': '无可取之处', 'items': []}, pool, pages),
+      throwsFormatException,
+    );
+    expect(
+      () => nominees(
+        {
+          'summary': '出发',
+          'candidates': [
+            {
+              'id': 1,
+              'quote': '伪造的原文引用',
+              'change': '村民不得不离开故乡',
+              'impact': '村落从此失去人口',
+            },
+          ],
+        },
+        pages,
+        0,
+        3,
+      ),
+      throwsFormatException,
+    );
+  });
+  test(
+    'full review reduces across groups without leaking rejected ids',
+    () async {
+      final b = Book(
+        '长书',
+        '',
+        '',
+        List.generate(169, (i) => Passage('章', '', '旧城第$i号城门关闭。', '', '')),
+      );
+      var calls = 0;
+      final client = MockClient((req) async {
+        calls++;
+        final input = jsonDecode(
+          jsonDecode(utf8.decode(req.bodyBytes))['messages'][1]['content'],
+        );
+        if (input['candidates'] != null) {
+          expect(input['candidates'].map((e) => e['id']).toList(), [1, 145]);
+        }
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {'content': jsonEncode(editorReply(input))},
+                },
+              ],
+            }),
+          ),
+          200,
+        );
+      });
+      final guide = await Analyzer(client, url, 'mock', '').run(
+        b,
+        read: (_) => null,
+        write: (_, v) async {},
+        progress: (_, m) => expect(m, 11),
+      );
+      expect(calls, 11);
+      expect(guide.rows[144]['level'], '精读');
+    },
+  );
   test('endpoint validation', () {
     expect(url.toString(), 'https://example.org/v1/chat/completions');
     expect(endpoint(url.toString()), url);
@@ -55,9 +215,9 @@ void main() {
       () => endpoint('https://example.org/v1?key=abc'),
       throwsFormatException,
     );
-    expect(countRequests(24), 1);
-    expect(countRequests(25), 5);
-    expect(countRequests(577), 53);
+    expect(countRequests(24), 2);
+    expect(countRequests(25), 3);
+    expect(countRequests(577), 31);
   });
   test('reject changed quotes, duplicate matches and wrong order', () {
     for (final q in ['虚构', '人']) {
@@ -114,7 +274,7 @@ void main() {
         '',
         List.generate(
           5000,
-          (i) => Passage('章节', '原文', '第$i段。${'归途。' * 60}', '', ''),
+          (i) => Passage('章节', '原文', '旧城第$i号城门关闭。${'归途。' * 60}', '', ''),
         ),
       );
       final sample = Sample.forBook(source);
@@ -132,9 +292,7 @@ void main() {
           final input = jsonDecode(
             jsonDecode(utf8.decode(req.bodyBytes))['messages'][1]['content'],
           );
-          final reply = input['pages'] == null
-              ? {'summary': '选段提要'}
-              : response(input['pages']);
+          final reply = editorReply(input);
           return http.Response.bytes(
             utf8.encode(
               jsonEncode({
@@ -162,11 +320,13 @@ void main() {
       expect(s.page, 3);
       expect(s.book, 0);
       expect(calls, 7);
-      expect(s.catalog[id]!.pages.length, 6);
-      s.visit(id, 5);
+      expect(s.catalog[id]!.pages.length, 1);
+      s.visit(id, 0);
+      s.toggle();
       expect(s.sourceIndex, sample.ranges.last.$1);
       await s.analyzeBook(id, make(), sample: sample);
       expect(calls, 7);
+      expect(s.saved, true);
     },
   );
   test('multi-stage, interrupted, resume and cache', () async {
@@ -179,13 +339,7 @@ void main() {
       expect(body['model'], 'test');
       final input = jsonDecode(body['messages'][1]['content']);
       if (calls == 2) return http.Response('limited', 429);
-      if (input['groups'] != null) {
-        expect(input['wholeBook'], '全书');
-        expect(input['previous'] ?? input['next'], '全书');
-      }
-      final answer = input['groups'] != null
-          ? response(input['pages'])
-          : {'summary': '全书'};
+      final answer = editorReply(input);
       return http.Response.bytes(
         utf8.encode(
           jsonEncode({
@@ -204,7 +358,7 @@ void main() {
       '长书',
       '',
       '',
-      List.generate(25, (i) => Passage('章', '原文', '第$i段', '', '')),
+      List.generate(25, (i) => Passage('章', '原文', '旧城第$i号城门关闭。', '', '')),
     );
     final cache = <String, String>{};
     Future<Guide> run() => a.run(
@@ -213,17 +367,17 @@ void main() {
       write: (k, v) async {
         cache[k] = v;
       },
-      progress: (n, max) => expect(max, 5),
+      progress: (n, max) => expect(max, 3),
     );
     await expectLater(run(), throwsFormatException);
     expect(cache.length, 1);
     final guide = await run();
-    expect(calls, 6);
-    expect(guide.summary, '全书');
+    expect(calls, 4);
+    expect(guide.summary, contains('选段提要'));
     expect(guide.rows.length, 25);
-    expect(guide.annotate(b).pages.last.mark, '第24段');
+    expect(guide.annotate(b).pages.last.mark, '旧城第24号城门关闭');
     await run();
-    expect(calls, 6);
+    expect(calls, 4);
     a.stop();
     await expectLater(run(), throwsFormatException);
   });
