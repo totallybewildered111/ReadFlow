@@ -11,6 +11,13 @@ from start import serve
 
 class Fake(BaseHTTPRequestHandler):
     calls=0
+    def do_GET(self):
+        if self.path != '/v1/models' or self.headers.get('Authorization') != 'Bearer test':
+            return self.send_error(401)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"data":[{"id":"test"}]}')
+
     def do_POST(self):
         if self.path!='/v1/chat/completions' or self.headers.get('Authorization')!='Bearer test':
             return self.send_error(401)
@@ -41,6 +48,11 @@ class TestRelay(unittest.TestCase):
         for srv in (server,fake):
             self.addCleanup(srv.server_close)
             self.addCleanup(srv.shutdown)
+        with urlopen(url+'/v1/models',timeout=3) as result:
+            self.assertEqual(json.load(result)['data'][0]['id'],'test')
+        with self.assertRaises(HTTPError) as e:
+            urlopen(Request(url+'/v1/models',headers={'Origin':'https://example.org'}),timeout=3)
+        self.assertEqual(e.exception.code,403)
         def request(origin,model):
             body=dict(model=model,messages=[{},dict(content='{}')])
             return urlopen(Request(url+'/v1/chat/completions',data=json.dumps(body).encode(),

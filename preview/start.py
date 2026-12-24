@@ -34,6 +34,18 @@ class ReaderServer(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        if self.path != '/v1/models':
+            return super().do_GET()
+        host = f'{HOST}:{self.server.server_port}'
+        if (self.headers.get('Host') != host
+                or self.headers.get('Origin', 'http://' + host) != 'http://' + host
+                or self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin'):
+            return self.send_error(403)
+        if not self.server.upstream:
+            return self.send_error(404)
+        self.forward(self.server.upstream.removesuffix('/chat/completions') + '/models', None)
+
     def do_POST(self):
         addr = f'{HOST}:{self.server.server_port}'
         if (self.headers.get('Host') != addr or self.headers.get('Origin') != 'http://' + addr
@@ -53,11 +65,14 @@ class ReaderServer(SimpleHTTPRequestHandler):
                                       messages=body['messages']), ensure_ascii=False).encode()
         except (TypeError, ValueError, KeyError):
             return self.send_error(400)
+        self.forward(self.server.upstream, payload)
+
+    def forward(self, target, payload):
         headers = {'Content-Type': 'application/json'}
         if self.server.api_key:
             headers['Authorization'] = 'Bearer ' + self.server.api_key
         try:
-            req = Request(self.server.upstream, data=payload, headers=headers)
+            req = Request(target, data=payload, headers=headers)
             with build_opener(NoRedirect()).open(req, timeout=110) as r:
                 response = r.read(LIMIT+1)
             if len(response) > LIMIT:
