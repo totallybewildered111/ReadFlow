@@ -1,0 +1,12 @@
+.env
+.env.*
+*.pem
+*.p12
+*.keystore
+*.jks
+key.properties
+*.pyc
+__pycache__/
+*.apk
+*.aab
+.DS_Store
