@@ -10,3 +10,6 @@ __pycache__/
 *.apk
 *.aab
 .DS_Store
+
+/mobile/assets/ReadFlow*.otf
+/preview/web/assets/assets/ReadFlow*.otf
