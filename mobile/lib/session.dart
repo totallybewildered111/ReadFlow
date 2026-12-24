@@ -40,14 +40,49 @@ class Session extends ChangeNotifier {
     );
   }
 
+  bool get pending => book >= books.length && guide == null;
+  Book get source => originals[book] ?? current;
+  int get sourceIndex =>
+      book < books.length ? page : (guide!.rows[page]['id'] as int) - 1;
   void applyGuide(int id, Guide g) {
     final source = originals.putIfAbsent(id, () => catalog[id]!);
-    catalog[id] = g.annotate(source);
-    guides[id] = g;
+    if (id < books.length) {
+      catalog[id] = g.annotate(source);
+      guides[id] = g;
+      return;
+    }
+    final cards = g.rows.where((r) => r['level'] == '精读').toList();
+    if (cards.isEmpty) throw const FormatException('没有可用的重点卡。');
+    guides[id] = Guide(g.summary, g.model, cards);
+    catalog[id] = Book(source.name, source.author, source.intro, [
+      for (final r in cards)
+        Passage(r['title'], '重点', r['note'], '', r['before']),
+    ]);
+  }
+
+  void forgetCards(int id) {
+    if (id < books.length) return;
+    history.removeWhere((h) => h.$1 == id);
+    for (final field in ['recent', 'saved']) {
+      prefs.setStringList(
+        field,
+        (prefs.getStringList(field) ?? [])
+            .where((k) => !k.startsWith('$id:'))
+            .toList(),
+      );
+    }
+    for (final key in prefs.getKeys().where(
+      (k) => k.startsWith('offset:$id:'),
+    )) {
+      prefs.remove(key);
+    }
+    prefs.remove('pos$id');
+    if (book == id) match = null;
   }
 
   Future<void> saveGuide(int id, Guide g) async {
     await cache!.put('guide:$id', g.encode());
+    if (id >= books.length && guides[id] != null) forgetCards(id);
     applyGuide(id, g);
     picks = null;
     notifyListeners();
@@ -63,6 +98,7 @@ class Session extends ChangeNotifier {
             .toList(),
       );
     }
+    forgetCards(id);
     if (originals.containsKey(id)) catalog[id] = originals.remove(id)!;
     guides.remove(id);
     if (book == id) picks = null;
@@ -74,6 +110,10 @@ class Session extends ChangeNotifier {
       for (final key in store!.keys) {
         final row = jsonDecode(store!.get(key)!);
         catalog[key] = restoreBook(row);
+        if (row["format"] != 2 && !prefs.containsKey("upgraded$key")) {
+          forgetCards(key);
+          prefs.setBool("upgraded$key", true);
+        }
         hashes[row['hash']] = key;
       }
     }
@@ -87,7 +127,7 @@ class Session extends ChangeNotifier {
     return Session(
       await SharedPreferences.getInstance(),
       await Hive.openBox<String>('readflow_books'),
-      await Hive.openBox<String>('readflow_guides_v1'),
+      await Hive.openBox<String>('readflow_guides_v2'),
     );
   }
 
@@ -175,7 +215,7 @@ class Session extends ChangeNotifier {
   int startOffset(int n) =>
       matchFor(n)?.$1 ?? prefs.getInt('offset:$book:$n') ?? 0;
   void jump(int b, int p, {MatchLocation? hit}) {
-    if (b != book || p != page) {
+    if (!pending && (b != book || p != page)) {
       history.add((book, page));
       if (history.length > 50) history.removeAt(0);
     }
@@ -207,6 +247,7 @@ class Session extends ChangeNotifier {
   }
 
   void toggle() {
+    if (pending) return;
     final ids = list('saved');
     if (!ids.remove(id)) ids.insert(0, id);
     prefs.setStringList('saved', ids);
@@ -218,6 +259,10 @@ class Session extends ChangeNotifier {
     if (b != book || (picks != null && !picks!.contains(p))) picks = null;
     prefs.setInt('last', b);
     prefs.setInt('pos$b', p);
+    if (pending) {
+      notifyListeners();
+      return;
+    }
     final recent = list('recent')
       ..remove(id)
       ..insert(0, id);

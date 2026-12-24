@@ -33,7 +33,47 @@ final chapter = RegExp(
 );
 
 class _Builder {
-  String title = '正文';
+  String _title = '正文';
+  final buffer = StringBuffer();
+  String last = '';
+  set title(String value) {
+    flush();
+    _title = value;
+  }
+
+  static final endings = RegExp(
+    r'''(?:[。！？!?]+|…{2,}|\.+(?=\s|$|[”’"]))[”’」』）》"'】]*''',
+  );
+  void flush() {
+    final text = buffer.toString();
+    buffer.clear();
+    last = '';
+    if (text.isEmpty) return;
+    final first = pages.length;
+    var start = 0;
+    for (final match in endings.allMatches(text)) {
+      if (match.end - start < 150) continue;
+      if (match[0] == '.' &&
+          RegExp(
+            r'\b(Mr|Mrs|Dr|Ms|Prof|St|e\.g|i\.e|[A-Z])\.$',
+          ).hasMatch(text.substring(match.end - 10, match.end))) {
+        continue;
+      }
+      pages.add([_title, text.substring(start, match.end)]);
+      start = match.end;
+    }
+    if (start < text.length) {
+      final tail = text.substring(start);
+      if (pages.length > first &&
+          (tail.length < 65 || !endings.hasMatch(tail))) {
+        pages.last[1] += tail;
+      } else {
+        pages.add([_title, tail]);
+      }
+    }
+    if (pages.length > 60000) throw const FormatException('段落过多，请分卷导入。');
+  }
+
   final pages = <List<String>>[];
   int total = 0;
   void add(String line, {bool heading = false}) {
@@ -48,23 +88,12 @@ class _Builder {
     }
     total += text.length;
     if (total > 2500000) throw const FormatException('正文超过 250 万字，请分卷导入。');
-    final buf = StringBuffer();
-    void flush() {
-      if (buf.isEmpty) return;
-      if (pages.length >= 60000) throw const FormatException('片段过多，请分卷导入。');
-      pages.add([title, buf.toString()]);
-      buf.clear();
+    if (RegExp(r'[a-zA-Z0-9.!?;,:]$').hasMatch(last) &&
+        RegExp(r'^[a-zA-Z0-9]').hasMatch(text)) {
+      buffer.write(' ');
     }
-
-    for (final rune in text.runes) {
-      buf.writeCharCode(rune);
-      if (buf.length >= 64 ||
-          (buf.length >= 34 &&
-              '。！？；…!?;. '.contains(String.fromCharCode(rune)))) {
-        flush();
-      }
-    }
-    flush();
+    buffer.write(text);
+    last = text;
   }
 }
 
@@ -208,10 +237,12 @@ String parseBook(Input input) {
   } else {
     throw const FormatException('只支持 TXT 和 EPUB 文件。');
   }
+  builder.flush();
   if (builder.pages.isEmpty) {
     throw const FormatException('没有可读的正文，请检查文件或选择文字版电子书。');
   }
   return jsonEncode({
+    'format': 2,
     'hash': sha256.convert(data).toString(),
     'name': name,
     'author': author,
@@ -220,7 +251,16 @@ String parseBook(Input input) {
 }
 
 Book restoreBook(Map<String, dynamic> value) {
-  final rows = value['pages'] as List;
+  var rows = value['pages'] as List;
+  if (value['format'] != 2) {
+    final b = _Builder();
+    for (final row in rows) {
+      if (b._title != row[0]) b.title = row[0];
+      b.buffer.write(row[1]);
+    }
+    b.flush();
+    rows = b.pages;
+  }
   return Book(value['name'], value['author'], '本书开篇', [
     for (final r in rows) Passage(r[0], '原文', r[1], '', ''),
   ]);

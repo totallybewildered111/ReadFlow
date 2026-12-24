@@ -1,3 +1,6 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'dart:convert';
 import 'index.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -81,6 +84,7 @@ class Reader extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(session);
+    if (s.pending) return AiPanel(s, key: ValueKey(s.book), embedded: true);
     final b = s.current;
     return Scaffold(
       body: SafeArea(
@@ -241,7 +245,7 @@ class _FeedState extends State<Feed> {
             itemBuilder: (_, idx) {
               final i = picks?[idx] ?? idx;
               final p = book.pages[i];
-              final local = p.note.isEmpty;
+              final imported = s.book >= books.length;
               return LayoutBuilder(
                 builder: (context, box) {
                   final compact = box.maxHeight < 595 || box.maxWidth < 355;
@@ -257,7 +261,9 @@ class _FeedState extends State<Feed> {
                           Row(
                             children: [
                               Text(
-                                '第 ${(i + 1).toString().padLeft(2, '0')} 节',
+                                imported
+                                    ? '重点卡 ${idx + 1} / $count'
+                                    : '第 ${(i + 1).toString().padLeft(2, '0')} 节',
                                 style: TextStyle(
                                   color: c.primary,
                                   letterSpacing: 2,
@@ -299,7 +305,7 @@ class _FeedState extends State<Feed> {
                           ),
                           if (!compact &&
                               s.fontSize <= 24 &&
-                              !local &&
+                              !imported &&
                               (p.text.length < 72 || box.maxHeight > 680))
                             SizedBox(
                               height: 84,
@@ -322,16 +328,12 @@ class _FeedState extends State<Feed> {
                               children: [
                                 Row(
                                   children: [
-                                    Icon(
-                                      local ? P.bookOpen : P.sparkle,
-                                      size: 17,
-                                      color: c.primary,
-                                    ),
+                                    Icon(P.sparkle, size: 17, color: c.primary),
                                     const SizedBox(width: 6),
                                     Expanded(
                                       child: Text(
-                                        local
-                                            ? (i == 0 ? '本书开篇' : '上一段')
+                                        imported
+                                            ? 'AI · 前因'
                                             : s.guide == null
                                             ? '导读示例'
                                             : 'AI 导读',
@@ -351,11 +353,7 @@ class _FeedState extends State<Feed> {
                                 if (box.maxHeight > 390) ...[
                                   const SizedBox(height: 6),
                                   Text(
-                                    local
-                                        ? (i == 0
-                                              ? '轻点正文，查看相邻段落'
-                                              : book.pages[i - 1].text)
-                                        : p.note,
+                                    p.note,
                                     maxLines: compact ? 2 : 3,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(height: 1.55),

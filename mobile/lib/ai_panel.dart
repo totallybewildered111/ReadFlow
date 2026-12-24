@@ -2,7 +2,8 @@ part of 'main.dart';
 
 class AiPanel extends StatefulWidget {
   final Session s;
-  const AiPanel(this.s, {super.key});
+  final bool embedded;
+  const AiPanel(this.s, {super.key, this.embedded = false});
   @override
   State<AiPanel> createState() => _AiPanelState();
 }
@@ -17,6 +18,147 @@ class _AiPanelState extends State<AiPanel> {
     text: s.prefs.getString('aiModel') ?? '',
   );
   final token = TextEditingController();
+  static const vault = FlutterSecureStorage(
+    aOptions: AndroidOptions(encryptedSharedPreferences: true),
+  );
+  static const keyName = 'readflow.api';
+  bool configuring = true;
+  String notice = '';
+  @override
+  void initState() {
+    super.initState();
+    restore();
+  }
+
+  Future<void> restore() async {
+    try {
+      final raw = kIsWeb ? null : await vault.read(key: keyName);
+      if (raw != null && mounted) {
+        final record = jsonDecode(raw);
+        if (record['url'] == endpoint(base.text).toString()) {
+          token.text = record['key'];
+        }
+      }
+    } catch (_) {
+      error = '无法读取已保存密钥，可重新填写或清除。';
+    } finally {
+      if (mounted) setState(() => configuring = false);
+    }
+  }
+
+  Future<void> persist() async {
+    final uri = endpoint(base.text);
+    if (!kIsWeb) {
+      if (token.text.trim().isEmpty) {
+        await vault.delete(key: keyName);
+      } else {
+        await vault.write(
+          key: keyName,
+          value: jsonEncode({'url': uri.toString(), 'key': token.text.trim()}),
+        );
+      }
+    }
+    if (!await s.prefs.setString('aiBase', base.text.trim()) ||
+        !await s.prefs.setString('aiModel', model.text.trim())) {
+      throw const FormatException('保存失败，请检查本机存储。');
+    }
+  }
+
+  Future<void> configure(String action) async {
+    if (configuring || running != null) return;
+    setState(() {
+      configuring = true;
+      error = '';
+      notice = '';
+    });
+    final client = http.Client();
+    try {
+      if (action == 'clear') {
+        if (!kIsWeb) await vault.delete(key: keyName);
+        if (!mounted) return;
+        token.clear();
+        consent = false;
+        notice = '密钥已清除';
+      } else if (action == 'save') {
+        await persist();
+        notice = kIsWeb ? '已保存地址和模型，网页密钥仅本次有效' : '接口设置已保存';
+      } else {
+        final choices = await models(client, base.text, token.text);
+        if (!mounted) return;
+        var filter = '';
+        final choice = await showModalBottomSheet<String>(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          showDragHandle: true,
+          builder: (ctx) => Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.viewInsetsOf(ctx).bottom,
+            ),
+            child: SizedBox(
+              height: MediaQuery.sizeOf(ctx).height * .55,
+              child: StatefulBuilder(
+                builder: (ctx, update) {
+                  final list = choices
+                      .where((v) => v.toLowerCase().contains(filter))
+                      .toList();
+                  return Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        child: TextField(
+                          decoration: InputDecoration(
+                            hintText: '搜索 ${choices.length} 个模型',
+                          ),
+                          onChanged: (v) =>
+                              update(() => filter = v.trim().toLowerCase()),
+                        ),
+                      ),
+                      Expanded(
+                        child: ListView.builder(
+                          itemCount: list.length,
+                          itemBuilder: (_, i) => ListTile(
+                            title: Text(list[i]),
+                            onTap: () => Navigator.pop(ctx, list[i]),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        if (choice != null && mounted) {
+          model.text = choice;
+          consent = false;
+        }
+      }
+    } on FormatException catch (e) {
+      error = e.message;
+    } catch (_) {
+      error = action == 'models'
+          ? '读取失败，请检查网络、接口地址或手动填写。'
+          : '无法访问本机安全存储，请检查设备设置。';
+    } finally {
+      client.close();
+      if (mounted) setState(() => configuring = false);
+    }
+  }
+
+  void changed(TextEditingController ctrl) {
+    setState(() {
+      consent = false;
+      error = '';
+      notice = '';
+      if (ctrl == base) {
+        token.clear();
+        model.clear();
+      }
+    });
+  }
+
   Analyzer? running;
   int done = 0;
   String error = '';
@@ -48,8 +190,8 @@ class _AiPanelState extends State<AiPanel> {
         done = 0;
         error = '';
       });
-      await s.prefs.setString('aiBase', base.text.trim());
-      await s.prefs.setString('aiModel', model.text.trim());
+      await persist();
+      if (!mounted || job.stopped) return;
       final guide = await job.run(
         source,
         read: (k) => s.cache!.get('part:$id:$k'),
@@ -81,7 +223,7 @@ class _AiPanelState extends State<AiPanel> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('清除本书 AI 分析？'),
-        content: const Text('将移除导读和分批缓存，保留原文、收藏与阅读位置。重新分析可能产生费用。'),
+        content: const Text('将移除导读和分批缓存，保留原文，导入书的卡片收藏和进度也会清除。重新分析可能产生费用。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -96,6 +238,10 @@ class _AiPanelState extends State<AiPanel> {
     );
     if (ok == true && mounted) {
       await s.clearGuide(s.book);
+      if (mounted && !widget.embedded && s.pending) {
+        Navigator.pop(context);
+        return;
+      }
       if (mounted) {
         setState(() {
           error = '';
@@ -108,10 +254,10 @@ class _AiPanelState extends State<AiPanel> {
   @override
   Widget build(BuildContext context) {
     final g = s.guide;
-    final b = s.current;
+    final b = s.source;
     final count = countRequests(b.pages.length);
     final c = Theme.of(context).colorScheme;
-    final busy = running != null;
+    final busy = running != null || configuring;
     final hasCache =
         s.cache?.keys.any((k) => k.toString().startsWith('part:${s.book}:')) ??
         false;
@@ -126,24 +272,51 @@ class _AiPanelState extends State<AiPanel> {
         controller: ctrl,
         enabled: !busy,
         obscureText: secret,
+        autofillHints: null,
+        keyboardType: ctrl == base ? TextInputType.url : TextInputType.text,
         enableSuggestions: false,
         autocorrect: false,
         decoration: InputDecoration(
+          suffixIcon: ctrl == model
+              ? null
+              : IconButton(
+                  tooltip: '粘贴$label',
+                  icon: const Icon(Icons.content_paste),
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          final data = await Clipboard.getData(
+                            Clipboard.kTextPlain,
+                          );
+                          if (mounted &&
+                              !configuring &&
+                              running == null &&
+                              data?.text != null) {
+                            ctrl.text = data!.text!.trim();
+                            changed(ctrl);
+                          }
+                        },
+                ),
           labelText: label,
           hintText: hint,
           border: const OutlineInputBorder(),
         ),
-        onChanged: (_) {
-          setState(() {
-            consent = false;
-            error = '';
-            if (ctrl == base) token.clear();
-          });
-        },
+        onChanged: (_) => changed(ctrl),
       ),
     );
     return Scaffold(
-      appBar: AppBar(title: const Text('AI 导读')),
+      appBar: AppBar(
+        leading: widget.embedded
+            ? IconButton(
+                tooltip: '书架',
+                onPressed: running == null
+                    ? () => context.push('/shelf')
+                    : null,
+                icon: const Icon(P.books),
+              )
+            : null,
+        title: Text(widget.embedded ? '生成重点卡' : 'AI 导读'),
+      ),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 600),
@@ -165,58 +338,95 @@ class _AiPanelState extends State<AiPanel> {
                   style: const TextStyle(fontSize: 17, height: 1.65),
                 ),
                 const SizedBox(height: 18),
-                FilledButton.icon(
-                  icon: const Icon(P.sparkle),
-                  onPressed: busy
-                      ? null
-                      : () {
-                          s.focus(true);
-                          Navigator.pop(context);
-                        },
-                  label: Text(
-                    '只读精华  ·  ${g.rows.where((r) => r['level'] == '精读').length} 段',
+                if (s.book >= books.length)
+                  FilledButton(
+                    onPressed: busy ? null : () => Navigator.pop(context),
+                    child: Text("查看 ${g.rows.length} 张重点卡"),
+                  )
+                else
+                  FilledButton.icon(
+                    icon: const Icon(P.sparkle),
+                    onPressed: busy
+                        ? null
+                        : () {
+                            s.focus(true);
+                            Navigator.pop(context);
+                          },
+                    label: Text(
+                      '只读精华  ·  ${g.rows.where((r) => r['level'] == '精读').length} 段',
+                    ),
                   ),
-                ),
-                TextButton(
-                  onPressed: busy
-                      ? null
-                      : () {
-                          s.focus(false);
-                          Navigator.pop(context);
-                        },
-                  child: const Text('返回全文'),
-                ),
+                if (s.book < books.length)
+                  TextButton(
+                    onPressed: busy
+                        ? null
+                        : () {
+                            s.focus(false);
+                            Navigator.pop(context);
+                          },
+                    child: const Text('返回全文'),
+                  ),
                 const Divider(height: 36),
               ],
-              fieldBox(base, '兼容接口地址', 'https://example.org/v1'),
-              fieldBox(model, '模型名称', '填写服务支持的模型 ID'),
-              fieldBox(token, '访问令牌（可选，仅本次）', '使用本地中转时留空', secret: true),
+              fieldBox(base, '接口地址', 'https://example.org/v1'),
+              fieldBox(token, 'API 密钥（可选）', '本地中转可留空', secret: true),
+              Row(
+                children: [
+                  OutlinedButton(
+                    onPressed: busy ? null : () => configure('models'),
+                    child: const Text('读取模型'),
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: busy ? null : () => configure('clear'),
+                    child: const Text('清除密钥'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              fieldBox(model, '模型', '从列表选择或手动输入模型 ID'),
+              OutlinedButton.icon(
+                onPressed: busy ? null : () => configure('save'),
+                icon: const Icon(Icons.save_outlined),
+                label: const Text('保存接口设置'),
+              ),
+              if (configuring) const LinearProgressIndicator(),
+              if (notice.isNotEmpty)
+                Text(notice, style: TextStyle(color: c.primary)),
+              if (error.isNotEmpty)
+                Text(error, style: TextStyle(color: c.error)),
+              const SizedBox(height: 10),
+              Text(
+                kIsWeb
+                    ? '网页仅保存地址与模型，密钥仅本次有效。'
+                    : '保存设置或开始分析时，密钥存入本机安全存储。修改地址会清空输入框中的密钥和模型。',
+              ),
               const Text(
-                '仅支持 Chat Completions。正文与标题将分批发送给所填服务，可能收费。导读保存在本机，模型可能误判。修改地址会清空令牌。',
+                '仅支持 Chat Completions。正文与标题将分批发送给所填服务，可能收费。导读保存在本机，模型可能误判。',
                 style: TextStyle(height: 1.6, fontSize: 13),
               ),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                value: consent,
-                onChanged: busy
-                    ? null
-                    : (v) => setState(() => consent = v ?? false),
-                title: const Text('同意发送本书进行分析', style: TextStyle(fontSize: 15)),
-              ),
-              if (error.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Text(error, style: TextStyle(color: c.error)),
+              if (g == null || s.book < books.length)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: consent,
+                  onChanged: busy
+                      ? null
+                      : (v) => setState(() => consent = v ?? false),
+                  title: const Text(
+                    '同意发送本书进行分析',
+                    style: TextStyle(fontSize: 15),
+                  ),
                 ),
-              if (busy) ...[
+
+              if (running != null) ...[
                 LinearProgressIndicator(value: done / count),
                 const SizedBox(height: 10),
                 Text('已完成 $done / $count  ·  请保持此页打开'),
                 TextButton(onPressed: running!.stop, child: const Text('暂停分析')),
-              ] else
+              ] else if (g == null || s.book < books.length)
                 FilledButton(
-                  onPressed: consent ? start : null,
+                  onPressed: consent && !busy ? start : null,
                   child: Text(hasCache ? '继续分析 · 复用已有结果' : '开始全书分析'),
                 ),
               if (!busy && (g != null || hasCache))
@@ -237,7 +447,7 @@ class CostPanel extends StatefulWidget {
 }
 
 class _CostState extends State<CostPanel> {
-  late final estimate = Estimate.forBook(widget.s.current);
+  late final estimate = Estimate.forBook(widget.s.source);
   late final prices = [
     for (final k in ['inputPrice', 'outputPrice'])
       TextEditingController(text: widget.s.prefs.getString(k) ?? ''),
@@ -302,7 +512,7 @@ class _CostState extends State<CostPanel> {
           ),
         const SizedBox(height: 10),
         const Text(
-          '按全书首次分析粗估。中文每字约 1 token，英文约每 4 字符 1 token，每段输出按 135 tokens 估算，另计提示词与摘要。未扣除缓存，不含重试和额外推理费用。',
+          '按全书首次分析粗估。中文每字约 1 token，英文约每 4 字符 1 token，每组最多 3 张卡，计入提示词与摘要。未扣除缓存，不含重试和额外推理费用。',
           style: TextStyle(fontSize: 12, height: 1.6),
         ),
       ],

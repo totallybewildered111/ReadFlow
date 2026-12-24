@@ -1,24 +1,41 @@
 part of 'main.dart';
 
 void sheet(BuildContext context, Session s, bool full) {
-  final b = s.current, i = s.page;
+  final b = full ? s.source : s.current, i = full ? s.sourceIndex : s.page;
   final p = b.pages[i];
   final c = Theme.of(context).colorScheme;
   final focus = UniqueKey();
   Widget segment(int n) {
     final a = b.pages[n];
+    final quote = n == i && s.guide != null
+        ? s.guide!.rows[s.page]['quote'] as String
+        : '';
+    final at = quote.isEmpty ? -1 : a.text.indexOf(quote);
     return Padding(
       padding: const EdgeInsets.only(top: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (n == 0 || b.pages[n - 1].title != a.title)
+          if (n == i || n == 0 || b.pages[n - 1].title != a.title)
             Text(
               a.title,
               style: TextStyle(color: c.primary, fontWeight: FontWeight.bold),
             ),
-          SelectableText(
-            a.text,
+          SelectableText.rich(
+            at < 0
+                ? TextSpan(text: a.text)
+                : TextSpan(
+                    children: [
+                      TextSpan(text: a.text.substring(0, at)),
+                      TextSpan(
+                        text: quote,
+                        style: TextStyle(
+                          backgroundColor: Colors.amber.withValues(alpha: .26),
+                        ),
+                      ),
+                      TextSpan(text: a.text.substring(at + quote.length)),
+                    ],
+                  ),
             style: bookStyle(s, c.onSurface).copyWith(
               color: n == i ? c.primary : null,
               fontWeight: n == i ? FontWeight.bold : null,
@@ -87,8 +104,11 @@ void sheet(BuildContext context, Session s, bool full) {
                                   ? b.pages[i - 1].text
                                   : b.pages[i - 1].note,
                             ),
-                          ('原文', p.text),
-                          if (p.note.isNotEmpty)
+                          if (s.book >= books.length)
+                            ('AI · 核心解读', p.text)
+                          else
+                            ('原文', p.text),
+                          if (s.book < books.length && p.note.isNotEmpty)
                             (
                               s.guide == null
                                   ? '导读示例 · ${p.level}'
@@ -138,6 +158,12 @@ class Library extends ConsumerWidget {
     final s = ref.watch(session);
     final b = s.current;
     final c = Theme.of(context).colorScheme;
+    if (s.pending && title != '书架') {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const Center(child: Text('请先分析本书')),
+      );
+    }
     void open(int book, int page) {
       s.jump(book, page);
       context.pop();
@@ -179,7 +205,7 @@ class Library extends ConsumerWidget {
     final all = [for (int i = 0; i < b.pages.length; i++) '${s.book}:$i'];
     if (title == '回看') {
       return DefaultTabController(
-        length: s.book >= books.length && s.guide != null ? 4 : 3,
+        length: 3,
         child: Scaffold(
           appBar: AppBar(
             title: Text(title),
@@ -187,9 +213,7 @@ class Library extends ConsumerWidget {
               tabs: [
                 Tab(text: '我的收藏'),
                 Tab(text: '最近阅读'),
-                if (s.book >= books.length && s.guide != null)
-                  const Tab(text: '精读'),
-                Tab(text: s.book >= books.length ? '本书章节' : '本篇重点'),
+                Tab(text: s.book >= books.length ? '重点卡' : '本篇重点'),
               ],
             ),
           ),
@@ -197,17 +221,8 @@ class Library extends ConsumerWidget {
             children: [
               items(s.list('saved')),
               items(s.list('recent')),
-              if (s.book >= books.length && s.guide != null)
-                items([
-                  for (final (i, p) in b.pages.indexed)
-                    if (p.level == '精读') all[i],
-                ]),
               s.book >= books.length
-                  ? items([
-                      for (int n = 0; n < b.pages.length; n++)
-                        if (n == 0 || b.pages[n - 1].title != b.pages[n].title)
-                          all[n],
-                    ])
+                  ? items(all)
                   : items(
                       all
                           .where(
@@ -290,7 +305,11 @@ class Library extends ConsumerWidget {
                               ),
                             ),
                             Text(
-                              s.prefs.containsKey('pos$i')
+                              i >= books.length
+                                  ? (s.guides[i] == null
+                                        ? '待分析 · 生成重点卡'
+                                        : '已分析 · ${a.pages.length} 张重点卡')
+                                  : s.prefs.containsKey('pos$i')
                                   ? '继续阅读  ·  第 ${s.position(i) + 1} 节'
                                   : '开始阅读  ·  共 ${a.pages.length} 节',
                             ),

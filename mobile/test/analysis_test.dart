@@ -12,19 +12,41 @@ import 'package:shared_preferences/shared_preferences.dart';
 Json response(List pages) => {
   'summary': '一组原文',
   'items': [
-    for (final p in pages)
+    for (final p in pages.take(1))
       {
         'id': p['id'],
         'level': p == pages.first ? '精读' : '略读',
         'quote': p['text'],
-        'before': '开篇',
-        'note': '示例分析',
-        'after': '后续',
+        'title': '重点',
+        'before': '故事刚刚开始。',
+        'note': '主人公经历了转折。',
+        'after': '事情已经结束。',
       },
   ],
 };
 void main() {
   final url = endpoint('https://example.org/v1/');
+  test(
+    'model discovery normalizes endpoints and does not send books',
+    () async {
+      final client = MockClient((req) async {
+        expect(req.url.toString(), 'https://example.org/v1/models');
+        expect(req.method, 'GET');
+        expect(req.headers['Authorization'], 'Bearer test');
+        expect(req.followRedirects, false);
+        expect(req.body, isEmpty);
+        return http.Response(
+          '{"data":[{"id":"b"},{"id":"a"},{"id":"b"}]}',
+          200,
+        );
+      });
+      expect(await models(client, url.toString(), 'test'), ['a', 'b']);
+      expect(await models(client, 'https://example.org/v1/', 'test'), [
+        'a',
+        'b',
+      ]);
+    },
+  );
   test('endpoint validation', () {
     expect(url.toString(), 'https://example.org/v1/chat/completions');
     expect(endpoint(url.toString()), url);
@@ -34,8 +56,8 @@ void main() {
       throwsFormatException,
     );
     expect(countRequests(24), 1);
-    expect(countRequests(25), 3);
-    expect(countRequests(577), 28);
+    expect(countRequests(25), 5);
+    expect(countRequests(577), 53);
   });
   test('reject changed quotes, duplicate matches and wrong order', () {
     for (final q in ['虚构', '人']) {
@@ -58,6 +80,18 @@ void main() {
       throwsFormatException,
     );
   });
+  test('reject copied context and incomplete cards', () {
+    for (final k in ['before', 'note', 'after']) {
+      final answer = response([
+        {'id': 1, 'text': '原文中的完整句子。'},
+      ]);
+      answer['items'][0][k] = k == 'note' ? '这里还未讲完，' : '原文中的完整句子。';
+      expect(
+        () => validate(answer, [const Passage('', '', '原文中的完整句子。', '', '')], 0),
+        throwsFormatException,
+      );
+    }
+  });
   test('multi-stage, interrupted, resume and cache', () async {
     int calls = 0;
     final fake = MockClient((req) async {
@@ -68,7 +102,11 @@ void main() {
       expect(body['model'], 'test');
       final input = jsonDecode(body['messages'][1]['content']);
       if (calls == 2) return http.Response('limited', 429);
-      final answer = input['pages'] != null
+      if (input['groups'] != null) {
+        expect(input['wholeBook'], '全书');
+        expect(input['previous'] ?? input['next'], '全书');
+      }
+      final answer = input['groups'] != null
           ? response(input['pages'])
           : {'summary': '全书'};
       return http.Response.bytes(
@@ -98,17 +136,17 @@ void main() {
       write: (k, v) async {
         cache[k] = v;
       },
-      progress: (n, max) => expect(max, 3),
+      progress: (n, max) => expect(max, 5),
     );
     await expectLater(run(), throwsFormatException);
     expect(cache.length, 1);
     final guide = await run();
-    expect(calls, 4);
+    expect(calls, 6);
     expect(guide.summary, '全书');
     expect(guide.rows.length, 25);
     expect(guide.annotate(b).pages.last.mark, '第24段');
     await run();
-    expect(calls, 4);
+    expect(calls, 6);
     a.stop();
     await expectLater(run(), throwsFormatException);
   });
@@ -149,11 +187,11 @@ void main() {
         for (final (i, p) in s.current.pages.indexed)
           {'text': p.text, 'id': i + 1},
       ]);
-      final guide = Guide(
-        '提要',
-        'test',
-        List<Json>.from(validate(data, s.current.pages, 0)['items']),
-      );
+      final guide = Guide('提要', 'test', [
+        ...List<Json>.from(validate(data, s.current.pages, 0)['items']),
+        for (final _ in s.current.pages.skip(1))
+          {'level': '可跳读', 'note': '', 'quote': ''},
+      ]);
       await s.saveGuide(0, guide);
       await Hive.close();
       s = await load();

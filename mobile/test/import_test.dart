@@ -1,3 +1,4 @@
+import 'package:readflow/analysis.dart';
 import 'dart:io';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -10,6 +11,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 Input txt(String text) => (name: '行记.TXT', bytes: utf8.encode(text));
 void main() {
+  test('soft wraps, dialogue, decimals and long sentences', () {
+    final long = '长句' * 130;
+    final book = restoreBook(
+      jsonDecode(parseBook(txt('“$long\n还没有说完，3.14 米！”${'他终于回家了。' * 30}'))),
+    );
+    expect(book.pages.first.text, '“$long还没有说完，3.14 米！”');
+    expect(book.pages.last.text.endsWith('。'), true);
+  });
+
   test('UTF-8 BOM, CRLF, chapter, no lost characters', () {
     final line = '春日行舟😀。' * 60;
     final b = restoreBook(
@@ -77,18 +87,38 @@ void main() {
     });
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
-    Future<Session> load() async =>
-        Session(prefs, await Hive.openBox<String>('test'));
+    Future<Session> load() async => Session(
+      prefs,
+      await Hive.openBox<String>('test'),
+      await Hive.openBox<String>('guides'),
+    );
     var s = await load();
     final id = await s.addBook(txt('渡口\n桥边'));
     final next = await s.addBook(txt('独行'));
-    s.visit(next, 0);
-    s.toggle();
-    s.visit(id, 1);
-    s.toggle();
+    for (final k in [next, id]) {
+      s.visit(k, 0);
+      expect(s.pending, true);
+      expect(s.list('recent'), isNot(contains('$k:0')));
+      await s.saveGuide(
+        k,
+        Guide('概要', 'mock', [
+          {
+            'id': 1,
+            'level': '精读',
+            'quote': '',
+            'title': '小卡',
+            'note': '这是一段解读。',
+            'before': '起因在这里。',
+            'after': '故事结束了。',
+          },
+        ]),
+      );
+      s.toggle();
+    }
     await Hive.close();
     s = await load();
-    expect(s.current.pages[s.page].text, '桥边');
+    expect(s.current.pages[s.page].text, '这是一段解读。');
+    expect(s.source.pages[s.sourceIndex].text, '渡口桥边');
     expect(s.saved, true);
     expect(await s.addBook(txt('渡口\n桥边')), id);
     await s.removeBook(id);
@@ -97,6 +127,6 @@ void main() {
     s = await load();
     expect(s.list('saved'), ['$next:0']);
     expect(s.catalog.containsKey(id), false);
-    expect(s.catalog[next]!.pages.single.text, '独行');
+    expect(s.originals[next]!.pages.single.text, '独行');
   });
 }
