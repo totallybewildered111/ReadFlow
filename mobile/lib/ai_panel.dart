@@ -159,13 +159,14 @@ class _AiPanelState extends State<AiPanel> {
     });
   }
 
-  Analyzer? running;
-  int done = 0;
+  Analyzer? get running => s.active == s.book ? s.job : null;
+  late final fullEstimate = Estimate.forBook(s.source);
+  late final sample = Sample.forBook(s.source);
+  bool get fast => s.quickModes[s.book] ?? (s.book >= books.length);
   String error = '';
   bool consent = false;
   @override
   void dispose() {
-    running?.stop();
     base.dispose();
     model.dispose();
     token.dispose();
@@ -175,46 +176,29 @@ class _AiPanelState extends State<AiPanel> {
   Future<void> start() async {
     if (running != null || !consent) return;
     final id = s.book;
-    final source = s.originals[id] ?? s.current;
+    setState(() {
+      configuring = true;
+      error = '';
+    });
     try {
       final url = endpoint(base.text);
-      if (model.text.trim().isEmpty) throw const FormatException('模型名不能为空。');
-      final job = Analyzer(
-        http.Client(),
-        url,
-        model.text.trim(),
-        token.text.trim(),
-      );
-      setState(() {
-        running = job;
-        done = 0;
-        error = '';
-      });
+      if (model.text.trim().isEmpty) throw const FormatException('请选择模型。');
       await persist();
-      if (!mounted || job.stopped) return;
-      final guide = await job.run(
-        source,
-        read: (k) => s.cache!.get('part:$id:$k'),
-        write: (k, v) => s.cache!.put('part:$id:$k', v),
-        progress: (n, _) {
-          if (mounted) setState(() => done = n);
-        },
-      );
-      if (!mounted || job.stopped) return;
-      await s.saveGuide(id, guide);
+      if (!mounted || id != s.book || s.active != null) return;
       consent = false;
+      unawaited(
+        s.analyzeBook(
+          id,
+          Analyzer(http.Client(), url, model.text.trim(), token.text.trim()),
+          sample: fast ? sample : null,
+        ),
+      );
     } on FormatException catch (e) {
       error = e.message;
-    } on TimeoutException {
-      error = '接口超时，请检查服务后继续。';
-    } on http.ClientException {
-      error = '连接失败。请检查地址、网络或浏览器跨域限制。';
     } catch (_) {
-      error = '无法完成分析，请检查接口返回格式与本机存储。';
+      error = '无法保存设置，请检查安全存储。';
     } finally {
-      if (running?.stopped == true) error = '已暂停，已完成的批次会自动复用。';
-      running?.stop();
-      if (mounted) setState(() => running = null);
+      if (mounted) setState(() => configuring = false);
     }
   }
 
@@ -252,10 +236,12 @@ class _AiPanelState extends State<AiPanel> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ListenableBuilder(listenable: s, builder: (context, _) => panel(context));
+  Widget panel(BuildContext context) {
     final g = s.guide;
     final b = s.source;
-    final count = countRequests(b.pages.length);
+    final count = fast ? sample.requests : countRequests(b.pages.length);
     final c = Theme.of(context).colorScheme;
     final busy = running != null || configuring;
     final hasCache =
@@ -309,9 +295,7 @@ class _AiPanelState extends State<AiPanel> {
         leading: widget.embedded
             ? IconButton(
                 tooltip: '书架',
-                onPressed: running == null
-                    ? () => context.push('/shelf')
-                    : null,
+                onPressed: () => context.push('/shelf'),
                 icon: const Icon(P.books),
               )
             : null,
@@ -325,13 +309,45 @@ class _AiPanelState extends State<AiPanel> {
             children: [
               Text(b.name, style: Theme.of(context).textTheme.headlineSmall),
               const SizedBox(height: 8),
-              Text(
-                '共 ${b.pages.length} 段  ·  完整分析最多 $count 次请求',
-                style: TextStyle(color: c.primary),
-              ),
-              CostPanel(s),
+              if (widget.embedded)
+                OutlinedButton.icon(
+                  onPressed: () => sheet(context, s, true),
+                  icon: const Icon(P.bookOpen),
+                  label: const Text('先看原文'),
+                ),
+              if (running != null) ...[
+                Text('生成中 · ${s.completed}/${s.total}，可返回书架阅读其他书。'),
+                LinearProgressIndicator(value: s.completed / s.total),
+                TextButton(onPressed: running!.stop, child: const Text('暂停分析')),
+              ],
+              if (g == null && s.book >= books.length)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: fast,
+                  title: const Text('快速选读'),
+                  subtitle: Text(
+                    fast
+                        ? '抽取 ${sample.pages} / ${b.pages.length} 段，约 ${sample.characters} 字。未覆盖的内容可能遗漏。'
+                        : '全文分析会重复发送长书正文，费用和等待时间较高。',
+                  ),
+                  onChanged: busy
+                      ? null
+                      : (v) => setState(() {
+                          s.quickModes[s.book] = v;
+                          consent = false;
+                        }),
+                ),
+              if (g == null || s.book < books.length) ...[
+                Text(
+                  '最多 $count 次请求 · 预计输入约 ${fast ? sample.estimate(b).input : fullEstimate.input} tokens',
+                  style: TextStyle(color: c.primary),
+                ),
+                CostPanel(s, fast ? sample.estimate(b) : fullEstimate),
+              ],
+              if (s.messages[s.book] != null)
+                Text(s.messages[s.book]!, style: TextStyle(color: c.error)),
               if (g != null) ...[
-                Text('全书提要  ·  ${g.model}', style: TextStyle(color: c.primary)),
+                Text('导读提要  ·  ${g.model}', style: TextStyle(color: c.primary)),
                 const SizedBox(height: 10),
                 SelectableText(
                   g.summary,
@@ -419,15 +435,18 @@ class _AiPanelState extends State<AiPanel> {
                   ),
                 ),
 
-              if (running != null) ...[
-                LinearProgressIndicator(value: done / count),
-                const SizedBox(height: 10),
-                Text('已完成 $done / $count  ·  请保持此页打开'),
-                TextButton(onPressed: running!.stop, child: const Text('暂停分析')),
-              ] else if (g == null || s.book < books.length)
+              if (s.active != null && running == null)
+                const Text('另一本书正在生成，请等待完成或先暂停该书。')
+              else if (running == null && (g == null || s.book < books.length))
                 FilledButton(
                   onPressed: consent && !busy ? start : null,
-                  child: Text(hasCache ? '继续分析 · 复用已有结果' : '开始全书分析'),
+                  child: Text(
+                    hasCache
+                        ? '继续分析 · 复用相同批次'
+                        : fast
+                        ? '开始快速选读'
+                        : '开始全文分析',
+                  ),
                 ),
               if (!busy && (g != null || hasCache))
                 TextButton(onPressed: reset, child: const Text('清除本书分析缓存')),
@@ -441,13 +460,14 @@ class _AiPanelState extends State<AiPanel> {
 
 class CostPanel extends StatefulWidget {
   final Session s;
-  const CostPanel(this.s, {super.key});
+  final Estimate estimate;
+  const CostPanel(this.s, this.estimate, {super.key});
   @override
   State<CostPanel> createState() => _CostState();
 }
 
 class _CostState extends State<CostPanel> {
-  late final estimate = Estimate.forBook(widget.s.source);
+  Estimate get estimate => widget.estimate;
   late final prices = [
     for (final k in ['inputPrice', 'outputPrice'])
       TextEditingController(text: widget.s.prefs.getString(k) ?? ''),

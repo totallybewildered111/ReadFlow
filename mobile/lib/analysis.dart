@@ -135,6 +135,48 @@ class Guide {
   ]);
 }
 
+// Complete passages only. Pick contiguous windows across the book, including both ends.
+class Sample {
+  final List<(int, int)> ranges;
+  final int characters;
+  Sample(this.ranges, this.characters);
+  int get requests => ranges.length + (ranges.length > 1 ? 1 : 0);
+  int get pages => ranges.fold(0, (sum, r) => sum + r.$2 - r.$1);
+  factory Sample.forBook(Book book) {
+    final all = <(int, int)>[];
+    var start = 0, size = 0;
+    final pages = book.pages;
+    for (final (i, p) in pages.indexed) {
+      if (i > start &&
+          (size + p.text.length > 3000 || i - start >= groupSize)) {
+        all.add((start, i));
+        start = i;
+        size = 0;
+      }
+      size += p.text.length;
+    }
+    all.add((start, pages.length));
+    final ranges = all.length <= 6
+        ? all
+        : [for (int i = 0; i < 6; i++) all[(i * (all.length - 1) / 5).round()]];
+    int n = 0;
+    for (final (a, b) in ranges) {
+      for (int i = a; i < b; i++) {
+        n += pages[i].text.length;
+      }
+    }
+    return Sample(ranges, n);
+  }
+  Estimate estimate(Book book) => Estimate(
+    characters +
+        pages * 110 +
+        ranges.length *
+            (policy.length + extract.length + book.name.length + 450) +
+        600,
+    1050 * ranges.length + 300,
+  );
+}
+
 class Analyzer {
   final http.Client client;
   final Uri url;
@@ -202,6 +244,7 @@ class Analyzer {
 
   Future<Guide> run(
     Book b, {
+    Sample? sample,
     required String? Function(String) read,
     required Future<void> Function(String, String) write,
     required void Function(int, int) progress,
@@ -210,7 +253,7 @@ class Analyzer {
     final items = <Json>[];
     var summaries = <String>[];
     int done = 0;
-    final total = countRequests(pages.length);
+    final total = sample?.requests ?? countRequests(pages.length);
     Future<Json> step(
       String task,
       Json input,
@@ -235,6 +278,58 @@ class Analyzer {
       return data;
     }
 
+    if (sample != null) {
+      final cards = <int, Json>{};
+      if (sample.characters > 24000) {
+        throw const FormatException('抽样超过 24000 字，请先整理无标点的长段。');
+      }
+      for (final (start, end) in sample.ranges) {
+        final block = pages.sublist(start, end);
+        final result = await step(
+          '$extract 本次为快速选读。仅依据当前连续片段，缺少前因或后续时明确说明。不要将抽样当成全文。',
+          {
+            'book': b.name,
+            'groups': sample.ranges.length,
+            'pages': [
+              for (final (i, p) in block.indexed)
+                {'id': i + 1, 'title': p.title, 'text': p.text},
+            ],
+          },
+          (data) {
+            final result = validate(data, block, 0);
+            if (sample.requests == 1 && (result['items'] as List).isEmpty) {
+              throw const FormatException('所选模型没有提取到重点卡。');
+            }
+            return result;
+          },
+        );
+        summaries.add(result['summary']);
+        for (final row in List<Json>.from(result['items'])) {
+          final id = start + (row['id'] as int);
+          cards[id] = {...row, 'id': id};
+        }
+      }
+      if (cards.isEmpty) throw const FormatException('抽样未找到重点，请改用全文分析。');
+      if (summaries.length > 1) {
+        final merged = await step(
+          '$reduce 资料为不连续的选段，勿推断空缺情节。',
+          {'book': b.name, 'summaries': summaries},
+          (data) {
+            field(data, 'summary');
+            return data;
+          },
+        );
+        summaries = [merged['summary']];
+      }
+      return Guide(
+        '快速选读 · 覆盖 ${sample.pages}/${pages.length} 段\n${summaries.single}',
+        model,
+        [
+          for (int i = 1; i <= pages.length; i++)
+            cards[i] ?? {'id': i, 'level': '可跳读', 'quote': '', 'note': ''},
+        ],
+      );
+    }
     if (pages.any((p) => p.text.length > 8000)) {
       throw const FormatException('存在超过 8000 字且无法断句的文本，请检查标点或排版。');
     }

@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:http/http.dart' as http;
 import 'index.dart';
 import 'analysis.dart';
 import 'dart:convert';
@@ -42,8 +44,9 @@ class Session extends ChangeNotifier {
 
   bool get pending => book >= books.length && guide == null;
   Book get source => originals[book] ?? current;
-  int get sourceIndex =>
-      book < books.length ? page : (guide!.rows[page]['id'] as int) - 1;
+  int get sourceIndex => book < books.length || pending
+      ? page
+      : (guide!.rows[page]['id'] as int) - 1;
   void applyGuide(int id, Guide g) {
     final source = originals.putIfAbsent(id, () => catalog[id]!);
     if (id < books.length) {
@@ -80,15 +83,76 @@ class Session extends ChangeNotifier {
     if (book == id) match = null;
   }
 
+  // Navigation owns no HTTP clients. One active job limits concurrent billing.
+  Analyzer? job;
+  int? active;
+  int completed = 0, total = 0;
+  final messages = <int, String>{};
+  final quickModes = <int, bool>{};
+  String status(int id) => active == id
+      ? '生成中 · $completed / $total'
+      : messages[id] ?? '待分析 · 生成重点卡';
+
+  Future<void> analyzeBook(int id, Analyzer worker, {Sample? sample}) async {
+    if (active != null || !catalog.containsKey(id)) {
+      worker.stop();
+      return;
+    }
+    final source = originals[id] ?? catalog[id]!;
+    active = id;
+    job = worker;
+    quickModes[id] = sample != null;
+    completed = 0;
+    total = sample?.requests ?? countRequests(source.pages.length);
+    messages.remove(id);
+    notifyListeners();
+    try {
+      final guide = await worker.run(
+        source,
+        sample: sample,
+        read: (k) => cache!.get('part:$id:$k'),
+        write: (k, v) => cache!.put('part:$id:$k', v),
+        progress: (n, _) {
+          completed = n;
+          notifyListeners();
+        },
+      );
+      worker.check();
+      await saveGuide(id, guide);
+    } on FormatException catch (e) {
+      messages[id] = e.message;
+    } on TimeoutException {
+      messages[id] = '请求超时，已完成的批次可复用。';
+    } on http.ClientException {
+      messages[id] = '连接失败，请检查接口或网络后继续。';
+    } catch (_) {
+      messages[id] = '分析失败，请检查接口和本机存储。';
+    } finally {
+      if (worker.stopped && !guides.containsKey(id)) {
+        messages[id] = '已暂停 · 可继续生成';
+      }
+      worker.stop();
+      active = null;
+      job = null;
+      notifyListeners();
+    }
+  }
+
   Future<void> saveGuide(int id, Guide g) async {
     await cache!.put('guide:$id', g.encode());
     if (id >= books.length && guides[id] != null) forgetCards(id);
     applyGuide(id, g);
-    picks = null;
-    notifyListeners();
+    if (book == id) {
+      picks = null;
+      visit(id, page);
+    } else {
+      notifyListeners();
+    }
   }
 
   Future<void> clearGuide(int id) async {
+    if (active == id) return;
+    messages.remove(id);
     if (cache != null) {
       await cache!.deleteAll(
         cache!.keys
@@ -151,7 +215,9 @@ class Session extends ChangeNotifier {
   }
 
   Future<void> removeBook(int key) async {
-    if (key < books.length || !catalog.containsKey(key)) return;
+    if (key == active || key < books.length || !catalog.containsKey(key)) {
+      return;
+    }
     await clearGuide(key);
     await store!.delete(key);
     if (book == key) visit(0, position(0));

@@ -3,13 +3,14 @@ part of 'main.dart';
 void sheet(BuildContext context, Session s, bool full) {
   final b = full ? s.source : s.current, i = full ? s.sourceIndex : s.page;
   final p = b.pages[i];
+  final selectedQuote = full && s.guide != null
+      ? s.guide!.rows[s.page]["quote"] as String
+      : "";
   final c = Theme.of(context).colorScheme;
   final focus = UniqueKey();
   Widget segment(int n) {
     final a = b.pages[n];
-    final quote = n == i && s.guide != null
-        ? s.guide!.rows[s.page]['quote'] as String
-        : '';
+    final quote = n == i ? selectedQuote : '';
     final at = quote.isEmpty ? -1 : a.text.indexOf(quote);
     return Padding(
       padding: const EdgeInsets.only(top: 14),
@@ -244,6 +245,8 @@ class Library extends ConsumerWidget {
               padding: const EdgeInsets.all(20),
               children: [
                 ImportButton(s, open),
+                if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+                  const UpdateButton(),
                 for (final (i, a) in s.catalog.entries.map(
                   (e) => (e.key, e.value),
                 ))
@@ -268,33 +271,47 @@ class Library extends ConsumerWidget {
                                   IconButton(
                                     tooltip: '移除书籍',
                                     icon: const Icon(P.trash),
-                                    onPressed: () async {
-                                      final ok = await showDialog<bool>(
-                                        context: context,
-                                        builder: (ctx) => AlertDialog(
-                                          title: const Text('移除本地副本？'),
-                                          content: Text(
-                                            '《${a.name}》的阅读进度、收藏和历史也会清除。原文件不受影响。',
-                                          ),
-                                          actions: [
-                                            TextButton(
-                                              onPressed: () =>
-                                                  Navigator.pop(ctx, false),
-                                              child: const Text('取消'),
-                                            ),
-                                            TextButton(
-                                              onPressed: () =>
-                                                  Navigator.pop(ctx, true),
-                                              child: const Text('移除'),
-                                            ),
-                                          ],
-                                        ),
-                                      );
-                                      if (ok == true) await s.removeBook(i);
-                                    },
+                                    onPressed: s.active == i
+                                        ? null
+                                        : () async {
+                                            final ok = await showDialog<bool>(
+                                              context: context,
+                                              builder: (ctx) => AlertDialog(
+                                                title: const Text('移除本地副本？'),
+                                                content: Text(
+                                                  '《${a.name}》的阅读进度、收藏和历史也会清除。原文件不受影响。',
+                                                ),
+                                                actions: [
+                                                  TextButton(
+                                                    onPressed: () =>
+                                                        Navigator.pop(
+                                                          ctx,
+                                                          false,
+                                                        ),
+                                                    child: const Text('取消'),
+                                                  ),
+                                                  TextButton(
+                                                    onPressed: () =>
+                                                        Navigator.pop(
+                                                          ctx,
+                                                          true,
+                                                        ),
+                                                    child: const Text('移除'),
+                                                  ),
+                                                ],
+                                              ),
+                                            );
+                                            if (ok == true) {
+                                              await s.removeBook(i);
+                                            }
+                                          },
                                   ),
                               ],
                             ),
+                            if (s.active == i)
+                              LinearProgressIndicator(
+                                value: s.completed / s.total,
+                              ),
                             SizedBox(
                               height: 95,
                               width: double.infinity,
@@ -307,7 +324,7 @@ class Library extends ConsumerWidget {
                             Text(
                               i >= books.length
                                   ? (s.guides[i] == null
-                                        ? '待分析 · 生成重点卡'
+                                        ? s.status(i)
                                         : '已分析 · ${a.pages.length} 张重点卡')
                                   : s.prefs.containsKey('pos$i')
                                   ? '继续阅读  ·  第 ${s.position(i) + 1} 节'

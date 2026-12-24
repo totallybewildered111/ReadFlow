@@ -92,6 +92,83 @@ void main() {
       );
     }
   });
+  test(
+    'large book: six windows, cache reuse, switch books during generation',
+    () async {
+      final dir = await Directory.systemTemp.createTemp();
+      Hive.init(dir.path);
+      addTearDown(() async {
+        await Hive.close();
+        await dir.delete(recursive: true);
+      });
+      SharedPreferences.setMockInitialValues({});
+      final s = Session(
+        await SharedPreferences.getInstance(),
+        null,
+        await Hive.openBox<String>('fast'),
+      );
+      final id = books.length;
+      final source = Book(
+        '长篇',
+        '',
+        '',
+        List.generate(
+          5000,
+          (i) => Passage('章节', '原文', '第$i段。${'归途。' * 60}', '', ''),
+        ),
+      );
+      final sample = Sample.forBook(source);
+      expect(sample.requests, 7);
+      expect(sample.ranges.first.$1, 0);
+      expect(sample.ranges.last.$2, 5000);
+      expect(sample.characters, lessThanOrEqualTo(18000));
+      expect(sample.estimate(source).input, lessThan(40000));
+      s.catalog[id] = source;
+      s.visit(id, 0);
+      var calls = 0;
+      Analyzer make() => Analyzer(
+        MockClient((req) async {
+          calls++;
+          final input = jsonDecode(
+            jsonDecode(utf8.decode(req.bodyBytes))['messages'][1]['content'],
+          );
+          final reply = input['pages'] == null
+              ? {'summary': '选段提要'}
+              : response(input['pages']);
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {'content': jsonEncode(reply)},
+                  },
+                ],
+              }),
+            ),
+            200,
+          );
+        }),
+        url,
+        'mock',
+        '',
+      );
+      final task = s.analyzeBook(id, make(), sample: sample);
+      expect(s.active, id);
+      s.visit(0, 3);
+      await s.removeBook(id);
+      await task;
+      expect(s.active, isNull);
+      expect(s.messages, isEmpty);
+      expect(s.page, 3);
+      expect(s.book, 0);
+      expect(calls, 7);
+      expect(s.catalog[id]!.pages.length, 6);
+      s.visit(id, 5);
+      expect(s.sourceIndex, sample.ranges.last.$1);
+      await s.analyzeBook(id, make(), sample: sample);
+      expect(calls, 7);
+    },
+  );
   test('multi-stage, interrupted, resume and cache', () async {
     int calls = 0;
     final fake = MockClient((req) async {
